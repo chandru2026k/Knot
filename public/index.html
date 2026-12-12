@@ -1,0 +1,369 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Knot — Permission-First Social Network</title>
+  <link rel="stylesheet" href="styles.css" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
+</head>
+<body>
+  <!-- Auth Screen -->
+  <div id="auth-screen" class="auth-screen">
+    <div class="auth-card">
+      <div class="brand-header">
+        <div class="brand-logo">K</div>
+        <div>
+          <h1>Knot</h1>
+          <p class="subtitle">Connect only with mutual permission.</p>
+        </div>
+      </div>
+
+      <div class="auth-tabs">
+        <button class="auth-tab active" data-tab="login">Sign In</button>
+        <button class="auth-tab" data-tab="register">Create Account</button>
+      </div>
+
+      <div id="google-signin-section" style="margin-bottom: 1rem;">
+        <div id="google-btn-container" style="display:flex;justify-content:center;"></div>
+        <p id="google-setup-hint" class="muted hidden" style="font-size:0.78rem;text-align:center;margin-top:0.35rem;">
+          Set <code>GOOGLE_CLIENT_ID</code> to enable Google Sign-In.
+        </p>
+      </div>
+
+      <form id="login-form" class="auth-form">
+        <label>
+          <span>Email (Gmail) or Username</span>
+          <input type="text" id="login-identifier" placeholder="you@gmail.com or username" required />
+        </label>
+        <label>
+          <span>Password</span>
+          <input type="password" id="login-password" placeholder="Enter your password" required />
+        </label>
+        <button type="submit" class="btn btn-primary btn-full">Sign In</button>
+      </form>
+
+      <form id="register-form" class="auth-form hidden">
+        <label>
+          <span>Email (Gmail)</span>
+          <input type="email" id="reg-email" placeholder="you@gmail.com" required />
+        </label>
+        <label>
+          <span>Username</span>
+          <input type="text" id="reg-username" placeholder="e.g. maya" required />
+        </label>
+        <label>
+          <span>Display Name</span>
+          <input type="text" id="reg-displayname" placeholder="e.g. Maya Lin" required />
+        </label>
+        <label>
+          <span>Password (min 6 chars)</span>
+          <input type="password" id="reg-password" placeholder="Create a password" minlength="6" required />
+        </label>
+        <label>
+          <span>Bio</span>
+          <textarea id="reg-bio" rows="2" placeholder="A short intro..."></textarea>
+        </label>
+        <button type="submit" class="btn btn-primary btn-full">Create Account</button>
+      </form>
+
+      <p id="auth-error" class="error-text hidden"></p>
+    </div>
+  </div>
+
+  <!-- Main App -->
+  <div id="app-shell" class="app-shell hidden">
+    <!-- Top Navbar -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="brand-logo">K</div>
+        <span class="brand-name">Knot</span>
+      </div>
+      <div class="topbar-search">
+        <input type="text" id="topbar-search-input" placeholder="Search people..." />
+      </div>
+      <div class="topbar-right">
+        <span id="status-pill" class="status-pill">&#9679; Solo</span>
+        <button id="privacy-toggle-btn" class="btn btn-ghost btn-sm" title="Toggle Public / Private"></button>
+        <button id="theme-toggle-btn" class="btn btn-ghost btn-sm" title="Toggle Dark/Light Theme">&#9788;</button>
+        <button id="topbar-user-btn" class="user-pill"></button>
+        <button id="logout-btn" class="btn btn-ghost btn-sm" title="Switch Account">Switch</button>
+      </div>
+    </header>
+
+    <div class="app-grid">
+      <!-- Left Sidebar Card -->
+      <aside class="sidebar-card">
+        <div class="sidebar-brand">
+          <div class="brand-logo">K</div>
+          <span class="brand-name">Knot</span>
+        </div>
+
+        <nav class="nav-menu">
+          <button class="nav-item active" data-view="feed">
+            <span class="nav-icon">&#8962;</span>
+            <span>Home</span>
+          </button>
+          <button class="nav-item" data-view="connections">
+            <span class="nav-icon">&#9825;</span>
+            <span>Sanctuary</span>
+            <span id="nav-req-badge" class="badge hidden">0</span>
+          </button>
+          <button class="nav-item" data-view="messages">
+            <span class="nav-icon">&#9993;</span>
+            <span>Messages</span>
+          </button>
+          <button class="nav-item" data-view="spaces">
+            <span class="nav-icon">&#128248;</span>
+            <span>Spaces</span>
+          </button>
+          <button class="nav-item" data-view="timeline">
+            <span class="nav-icon">&infin;</span>
+            <span>Timeline</span>
+          </button>
+          <button class="nav-item" data-view="gratitude">
+            <span class="nav-icon">&#10024;</span>
+            <span>Gratitude</span>
+          </button>
+          <button class="nav-item" data-view="journey">
+            <span class="nav-icon">&#9776;</span>
+            <span>Journey</span>
+          </button>
+          <button class="nav-item" data-view="profile">
+            <span class="nav-icon">&#128100;</span>
+            <span>Profile</span>
+          </button>
+        </nav>
+      </aside>
+
+      <!-- Center Content -->
+      <main class="main-content">
+        <!-- Feed View -->
+        <section id="view-feed" class="view">
+          <div class="feed-topbar">
+            <h2>Knot</h2>
+            <div style="display:flex;align-items:center;gap:0.65rem;">
+              <button id="open-post-modal-btn" class="btn btn-primary btn-sm">+ Post</button>
+              <div id="feed-user-avatar"></div>
+            </div>
+          </div>
+
+          <div id="spots-bar" class="spots-bar"></div>
+
+          <div id="feed-list" class="stack"></div>
+        </section>
+
+      <!-- Connections View -->
+      <section id="view-connections" class="view hidden">
+        <header class="view-header">
+          <div>
+            <h2>Connections &amp; Permissions</h2>
+            <p class="muted">Manage who has permission to connect, view your posts, and message you.</p>
+          </div>
+        </header>
+
+        <div class="conn-section">
+          <h3>Incoming Permission Requests</h3>
+          <div id="incoming-list" class="stack"></div>
+        </div>
+
+        <div class="conn-section">
+          <h3>Outgoing Pending Requests</h3>
+          <div id="outgoing-list" class="stack"></div>
+        </div>
+
+        <div class="conn-section">
+          <h3>Connected People</h3>
+          <div id="connected-list" class="grid-cards"></div>
+        </div>
+      </section>
+
+      <!-- Discover View -->
+      <section id="view-discover" class="view hidden">
+        <header class="view-header">
+          <div>
+            <h2>Discover People</h2>
+            <p class="muted">Send a connection request. They must approve before you are connected.</p>
+          </div>
+        </header>
+
+        <div class="search-bar">
+          <input type="text" id="discover-search" placeholder="Search by name or @username..." />
+        </div>
+
+        <div id="discover-list" class="grid-cards"></div>
+      </section>
+
+      <!-- Messages View -->
+      <section id="view-messages" class="view hidden">
+        <header class="view-header">
+          <div>
+            <h2>Direct Messages</h2>
+            <p class="muted">Private messaging is unlocked only between mutually connected users.</p>
+          </div>
+        </header>
+
+        <div class="messages-layout card">
+          <div id="chat-threads" class="chat-threads"></div>
+          <div class="chat-panel">
+            <div id="chat-header" class="chat-header">Select a connection to start chatting</div>
+            <div id="chat-messages" class="chat-messages"></div>
+            <form id="chat-form" class="chat-form hidden">
+              <input type="text" id="chat-input" placeholder="Write a message..." required />
+              <button type="submit" class="btn btn-primary">Send</button>
+            </form>
+          </div>
+        </div>
+      </section>
+      <!-- Profile View (Instagram-style) -->
+      <section id="view-profile" class="view hidden">
+        <div id="profile-header" class="card profile-header"></div>
+        <form id="profile-edit-form" class="card hidden" style="margin-bottom:1.5rem;">
+          <h3 style="margin-bottom:0.75rem;font-size:1rem;">Edit Profile Info</h3>
+          <div class="stack">
+            <input type="text" id="edit-displayname" placeholder="Display Name" required />
+            <textarea id="edit-bio" rows="2" placeholder="Bio..."></textarea>
+            <div style="display:flex;gap:0.5rem;justify-content:flex-end;">
+              <button type="button" id="cancel-edit-profile" class="btn btn-ghost btn-sm">Cancel</button>
+              <button type="submit" class="btn btn-primary btn-sm">Save</button>
+            </div>
+          </div>
+        </form>
+        <div id="profile-grid" class="ig-grid"></div>
+      </section>
+
+      <!-- Spaces View (Shared Memories Gallery) -->
+      <section id="view-spaces" class="view hidden">
+        <header class="view-header">
+          <div>
+            <h2>Our Space</h2>
+            <p class="muted">All photos, videos &amp; sweet memories shared with your partner.</p>
+          </div>
+        </header>
+        <div id="spaces-grid" class="ig-grid"></div>
+      </section>
+
+      <!-- Timeline View -->
+      <section id="view-timeline" class="view hidden">
+        <header class="view-header">
+          <div>
+            <h2>Timeline</h2>
+            <p class="muted">Shared milestones &amp; memories with your partner.</p>
+          </div>
+        </header>
+        <form id="milestone-form" class="card stack" style="margin-bottom:1.25rem;">
+          <div style="display:flex;gap:0.5rem;flex-wrap:wrap;">
+            <input type="text" id="milestone-title" placeholder="Milestone title (e.g. First Coffee)" required style="flex:1;" />
+            <input type="date" id="milestone-date" style="width:auto;" />
+          </div>
+          <input type="text" id="milestone-note" placeholder="Optional memory note..." />
+          <div style="display:flex;justify-content:flex-end;">
+            <button type="submit" class="btn btn-primary btn-sm">Add Milestone</button>
+          </div>
+        </form>
+        <div id="timeline-list" class="stack"></div>
+      </section>
+
+      <!-- Gratitude View -->
+      <section id="view-gratitude" class="view hidden">
+        <header class="view-header">
+          <div>
+            <h2>Gratitude</h2>
+            <p class="muted">Appreciate your partner or reflect on your day.</p>
+          </div>
+        </header>
+        <form id="gratitude-form" class="card stack" style="margin-bottom:1.25rem;">
+          <textarea id="gratitude-text" rows="2" placeholder="What are you grateful for today?" required></textarea>
+          <div style="display:flex;justify-content:flex-end;">
+            <button type="submit" class="btn btn-primary btn-sm">Share Gratitude</button>
+          </div>
+        </form>
+        <div id="gratitude-list" class="stack"></div>
+      </section>
+
+      <!-- Journey View -->
+      <section id="view-journey" class="view hidden">
+        <header class="view-header">
+          <div>
+            <h2>Journey</h2>
+            <p class="muted">Your 1-to-1 connection &amp; activity overview.</p>
+          </div>
+        </header>
+        <div id="journey-stats" class="grid-cards"></div>
+      </section>
+    </main>
+
+      <!-- Right Sidebar Card -->
+      <aside class="right-panel">
+        <div id="partner-card" class="card">
+          <h3 style="font-size:1rem;margin-bottom:0.75rem;">Find Your Partner</h3>
+          <button id="partner-cta-btn" class="btn btn-primary btn-full">Connect with Partner</button>
+        </div>
+      </aside>
+    </div>
+  </div>
+
+  <!-- Create Post Modal -->
+  <div id="post-modal" class="modal hidden">
+    <div class="modal-card">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <h3>Create Post</h3>
+        <button type="button" id="post-modal-close" class="btn btn-ghost btn-sm">Close</button>
+      </div>
+      <form id="post-form" class="stack">
+        <textarea id="post-content" rows="3" placeholder="Write a caption or thought..."></textarea>
+        <div id="media-preview" class="media-preview hidden"></div>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+          <label class="btn btn-ghost btn-sm" style="cursor:pointer;">
+            &#128247; Photo / Video
+            <input type="file" id="media-input" accept="image/*,video/*" class="hidden" />
+          </label>
+          <div style="display:flex;gap:0.5rem;">
+            <button type="button" id="share-spot-btn" class="btn btn-ghost btn-sm">Add to Spot (24h)</button>
+            <button type="submit" class="btn btn-primary btn-sm">Share Post</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Connection Request Modal -->
+  <div id="request-modal" class="modal hidden">
+    <div class="modal-card">
+      <h3>Request Connection</h3>
+      <p id="modal-target-label" class="muted"></p>
+      <form id="request-form">
+        <textarea id="request-note" rows="3" placeholder="Optional: add a short note explaining why you'd like to connect..."></textarea>
+        <div class="modal-actions">
+          <button type="button" id="modal-cancel" class="btn btn-ghost">Cancel</button>
+          <button type="submit" class="btn btn-primary">Send Request</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Spot Viewer Modal (Instagram Story-style) -->
+  <div id="spot-modal" class="modal hidden">
+    <div class="spot-viewer">
+      <div id="spot-progress" class="spot-progress"></div>
+      <div class="spot-viewer-header">
+        <div id="spot-modal-author" style="display:flex;align-items:center;gap:0.65rem;"></div>
+        <button type="button" id="spot-modal-close" class="btn btn-ghost btn-sm" style="color:#fff;border-color:rgba(255,255,255,0.25);">Close</button>
+      </div>
+      <div class="spot-viewer-stage">
+        <button type="button" id="spot-prev-btn" class="spot-nav spot-nav-prev" aria-label="Previous Spot">&#8249;</button>
+        <div id="spot-modal-media" class="spot-modal-media"></div>
+        <button type="button" id="spot-next-btn" class="spot-nav spot-nav-next" aria-label="Next Spot">&#8250;</button>
+      </div>
+      <p id="spot-modal-caption" class="spot-caption"></p>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>
