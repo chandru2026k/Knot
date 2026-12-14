@@ -456,7 +456,7 @@ app.post('/api/users/privacy', (req, res) => {
 });
 
 app.post('/api/users/profile', (req, res) => {
-  const { userId, displayName, bio } = req.body;
+  const { userId, displayName, bio, avatarUrl } = req.body;
   if (!userId || !displayName || !displayName.trim()) {
     return res.status(400).json({ error: 'userId and displayName are required.' });
   }
@@ -465,6 +465,7 @@ app.post('/api/users/profile', (req, res) => {
   if (!user) return res.status(404).json({ error: 'User not found.' });
   user.displayName = displayName.trim();
   user.bio = (bio || '').trim();
+  if (avatarUrl) user.avatarUrl = avatarUrl;
   writeDb(db);
   res.json(user);
 });

@@ -223,6 +223,10 @@
         <form id="profile-edit-form" class="card hidden" style="margin-bottom:1.5rem;">
           <h3 style="margin-bottom:0.75rem;font-size:1rem;">Edit Profile Info</h3>
           <div class="stack">
+            <label class="btn btn-ghost btn-sm" style="cursor:pointer;align-self:flex-start;">
+              &#128247; Change Profile Photo
+              <input type="file" id="edit-avatar-input" accept="image/*" class="hidden" />
+            </label>
             <input type="text" id="edit-displayname" placeholder="Display Name" required />
             <textarea id="edit-bio" rows="2" placeholder="Bio..."></textarea>
             <div style="display:flex;gap:0.5rem;justify-content:flex-end;">

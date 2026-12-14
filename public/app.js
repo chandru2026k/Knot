@@ -962,26 +962,37 @@ $('#cancel-edit-profile').addEventListener('click', () => {
 
 $('#profile-edit-form').addEventListener('submit', async (e) => {
   e.preventDefault();
-  const updated = await api('/api/users/profile', {
-    method: 'POST',
-    body: JSON.stringify({
-      userId: state.currentUser.id,
-      displayName: $('#edit-displayname').value,
-      bio: $('#edit-bio').value
-    })
-  });
-  state.currentUser = updated;
-  localStorage.setItem('knot_user', JSON.stringify(updated));
-  $('#profile-edit-form').classList.add('hidden');
-  $('#current-user-card').innerHTML = `
-    ${avatarHtml(updated)}
-    <div>
-      <div style="font-weight:600;font-size:0.9rem">${escapeHtml(updated.displayName)}</div>
-      <div class="muted" style="font-size:0.8rem">@${escapeHtml(updated.username)}</div>
-    </div>
-  `;
-  showToast('Profile updated');
-  loadProfile();
+  try {
+    let avatarUrl = state.currentUser.avatarUrl || '';
+    const avatarFile = $('#edit-avatar-input').files[0];
+    if (avatarFile) {
+      const fd = new FormData();
+      fd.append('media', avatarFile);
+      const res = await fetch('/api/upload', { method: 'POST', body: fd });
+      const uploaded = await res.json();
+      if (!res.ok) throw new Error(uploaded.error || 'Upload failed');
+      avatarUrl = uploaded.mediaUrl;
+    }
+
+    const updated = await api('/api/users/profile', {
+      method: 'POST',
+      body: JSON.stringify({
+        userId: state.currentUser.id,
+        displayName: $('#edit-displayname').value,
+        bio: $('#edit-bio').value,
+        avatarUrl
+      })
+    });
+    state.currentUser = updated;
+    localStorage.setItem('knot_user', JSON.stringify(updated));
+    $('#edit-avatar-input').value = '';
+    $('#profile-edit-form').classList.add('hidden');
+    $('#topbar-user-btn').textContent = (updated.displayName || updated.username).toUpperCase();
+    showToast('Profile updated');
+    loadProfile();
+  } catch (err) {
+    showToast(err.message);
+  }
 });
 
 async function loadSpaces() {
