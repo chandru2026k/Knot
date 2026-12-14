@@ -41,109 +41,15 @@ function ensureDb() {
   }
   if (!fs.existsSync(DB_FILE)) {
     const seed = {
-      users: [
-        {
-          id: 'u_alice',
-          username: 'alice',
-          displayName: 'Alice Mercer',
-          bio: 'Product designer & weekend ceramicist. Always open to thoughtful conversations.',
-          avatarColor: '#6366f1',
-          createdAt: new Date(Date.now() - 86400000 * 5).toISOString()
-        },
-        {
-          id: 'u_bob',
-          username: 'bob',
-          displayName: 'Bob Lin',
-          bio: 'Full-stack engineer building local-first tools. Ask before you connect!',
-          avatarColor: '#0ea5e9',
-          createdAt: new Date(Date.now() - 86400000 * 4).toISOString()
-        },
-        {
-          id: 'u_clara',
-          username: 'clara',
-          displayName: 'Clara Vance',
-          bio: 'Data journalist & coffee snob. Sharing notes on cities and transit.',
-          avatarColor: '#ec4899',
-          createdAt: new Date(Date.now() - 86400000 * 3).toISOString()
-        },
-        {
-          id: 'u_dev',
-          username: 'dev',
-          displayName: 'Dev Patel',
-          bio: 'Indie game dev & synth tinkerer.',
-          avatarColor: '#10b981',
-          createdAt: new Date(Date.now() - 86400000 * 2).toISOString()
-        }
-      ],
-      connections: [
-        {
-          id: 'c_1',
-          users: ['u_alice', 'u_clara'],
-          createdAt: new Date(Date.now() - 86400000 * 2).toISOString()
-        }
-      ],
-      requests: [
-        {
-          id: 'r_1',
-          fromId: 'u_dev',
-          toId: 'u_alice',
-          note: 'Hey Alice! Loved your ceramics post — would love to connect.',
-          status: 'pending',
-          createdAt: new Date(Date.now() - 3600000 * 5).toISOString()
-        }
-      ],
-      posts: [
-        {
-          id: 'p_1',
-          authorId: 'u_alice',
-          content: 'Just finished glazing a new batch of stoneware mugs. There is something deeply calming about working with your hands after a week of screens.',
-          tag: 'Craft',
-          likes: ['u_clara'],
-          comments: [
-            {
-              id: 'cm_1',
-              authorId: 'u_clara',
-              text: 'Cannot wait to see how the cobalt glaze turned out!',
-              createdAt: new Date(Date.now() - 3600000 * 3).toISOString()
-            }
-          ],
-          createdAt: new Date(Date.now() - 3600000 * 4).toISOString()
-        },
-        {
-          id: 'p_2',
-          authorId: 'u_clara',
-          content: 'Mapped out every bike lane added in the last 3 years. Protected intersections make a massive difference in ridership.',
-          tag: 'Urbanism',
-          likes: ['u_alice'],
-          comments: [],
-          createdAt: new Date(Date.now() - 3600000 * 2).toISOString()
-        },
-        {
-          id: 'p_3',
-          authorId: 'u_bob',
-          content: 'Private note to my connections: shipping the new sync engine tonight. Fingers crossed!',
-          tag: 'Engineering',
-          likes: [],
-          comments: [],
-          createdAt: new Date(Date.now() - 3600000 * 1).toISOString()
-        }
-      ],
-      messages: [
-        {
-          id: 'm_1',
-          fromId: 'u_clara',
-          toId: 'u_alice',
-          text: 'Hey Alice! Are we still on for coffee on Friday?',
-          createdAt: new Date(Date.now() - 3600000 * 2).toISOString()
-        },
-        {
-          id: 'm_2',
-          fromId: 'u_alice',
-          toId: 'u_clara',
-          text: 'Yes! 10am at the usual spot.',
-          createdAt: new Date(Date.now() - 3600000 * 1.5).toISOString()
-        }
-      ]
+      users: [],
+      connections: [],
+      requests: [],
+      posts: [],
+      messages: [],
+      spots: [],
+      milestones: [],
+      gratitudes: [],
+      streaks: {}
     };
     fs.writeFileSync(DB_FILE, JSON.stringify(seed, null, 2));
   }
