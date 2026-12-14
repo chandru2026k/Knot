@@ -18,17 +18,9 @@ if (!fs.existsSync(UPLOADS_DIR)) {
   fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 }
 
-const storage = multer.diskStorage({
-  destination: (req, file, cb) => cb(null, UPLOADS_DIR),
-  filename: (req, file, cb) => {
-    const ext = path.extname(file.originalname) || '';
-    cb(null, `${Date.now()}-${crypto.randomUUID().slice(0, 8)}${ext}`);
-  }
-});
-
 const upload = multer({
-  storage,
-  limits: { fileSize: 50 * 1024 * 1024 } // 50MB max
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 15 * 1024 * 1024 } // 15MB max (fits MongoDB 16MB BSON limit)
 });
 const DATA_DIR = path.join(__dirname, 'data');
 const DB_FILE = path.join(DATA_DIR, 'db.json');
@@ -50,6 +42,7 @@ const EMPTY_DB = {
 };
 
 let mongoCollection = null;
+let mongoMediaCollection = null;
 let dbCache = null;
 
 function ensureDb() {
@@ -66,6 +59,7 @@ async function initDb() {
     const client = new MongoClient(MONGODB_URI);
     await client.connect();
     mongoCollection = client.db('knot').collection('state');
+    mongoMediaCollection = client.db('knot').collection('media');
     const doc = await mongoCollection.findOne({ _id: 'main' });
     if (doc) {
       const { _id, ...rest } = doc;
@@ -501,14 +495,42 @@ app.get('/api/posts', (req, res) => {
   res.json(visiblePosts);
 });
 
-// Media Upload
-app.post('/api/upload', upload.single('media'), (req, res) => {
+// Media Upload & Serving (persisted in MongoDB Atlas when MONGODB_URI is set)
+app.post('/api/upload', upload.single('media'), async (req, res) => {
   if (!req.file) return res.status(400).json({ error: 'No file uploaded.' });
+  const ext = path.extname(req.file.originalname) || '';
+  const filename = `${Date.now()}-${crypto.randomUUID().slice(0, 8)}${ext}`;
   const isVideo = req.file.mimetype.startsWith('video/');
+
+  if (mongoMediaCollection) {
+    await mongoMediaCollection.insertOne({
+      _id: filename,
+      contentType: req.file.mimetype,
+      data: req.file.buffer.toString('base64'),
+      createdAt: new Date().toISOString()
+    });
+    return res.json({
+      mediaUrl: `/api/media/${filename}`,
+      mediaType: isVideo ? 'video' : 'image'
+    });
+  }
+
+  fs.writeFileSync(path.join(UPLOADS_DIR, filename), req.file.buffer);
   res.json({
-    mediaUrl: `/uploads/${req.file.filename}`,
+    mediaUrl: `/uploads/${filename}`,
     mediaType: isVideo ? 'video' : 'image'
   });
+});
+
+app.get('/api/media/:filename', async (req, res) => {
+  if (!mongoMediaCollection) {
+    return res.status(404).end();
+  }
+  const doc = await mongoMediaCollection.findOne({ _id: req.params.filename });
+  if (!doc) return res.status(404).end();
+  res.setHeader('Content-Type', doc.contentType || 'application/octet-stream');
+  res.setHeader('Cache-Control', 'public, max-age=31536000');
+  res.send(Buffer.from(doc.data, 'base64'));
 });
 
 // Spots (24h disappearing)
