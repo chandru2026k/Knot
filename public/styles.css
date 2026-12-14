@@ -374,6 +374,19 @@ input:focus, textarea:focus, select:focus {
   width: 100%;
   margin: 0 auto;
 }
+.view {
+  animation: fadeIn 0.2s ease-out;
+}
+@keyframes fadeIn {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--border-color); border-radius: 999px; }
+::-webkit-scrollbar-thumb:hover { background: var(--text-muted); }
+
 .view-header { margin-bottom: 1.5rem; }
 .view-header h2 { font-size: 1.45rem; }
 
