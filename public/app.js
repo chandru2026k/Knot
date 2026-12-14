@@ -23,7 +23,17 @@ async function api(path, options = {}) {
     ...options
   });
   const data = await res.json();
-  if (!res.ok) throw new Error(data.error || 'Request failed');
+  if (!res.ok) {
+    if (res.status === 404 && data.error === 'User not found.' && state.currentUser) {
+      state.currentUser = null;
+      state.activeChatUser = null;
+      localStorage.removeItem('knot_user');
+      $('#app-shell').classList.add('hidden');
+      $('#auth-screen').classList.remove('hidden');
+      showToast('Session expired — please sign in again.');
+    }
+    throw new Error(data.error || 'Request failed');
+  }
   return data;
 }
 
