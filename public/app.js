@@ -220,6 +220,24 @@ async function refreshBadge() {
           ? 'You shared today &middot; Waiting for partner'
           : 'Share a photo today to keep your streak!';
 
+    const snapsHtml = (streak.snaps || []).length
+      ? `<div class="stack" style="gap:0.5rem;margin-bottom:0.85rem;">
+          ${streak.snaps
+            .slice(0, 2)
+            .map(
+              (sn) => `
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:0.5rem;padding:0.45rem 0.6rem;background:var(--bg-input);border:1px solid var(--border-color);border-radius:8px;">
+              <div style="display:flex;align-items:center;gap:0.5rem;min-width:0;">
+                <span style="font-size:0.85rem;">&#128248;</span>
+                <span style="font-size:0.78rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(sn.author?.displayName || 'Partner')} &middot; ${timeAgo(sn.createdAt)}</span>
+              </div>
+              <a href="${escapeHtml(sn.mediaUrl)}" download="knot-streak-snap" class="btn btn-ghost btn-sm" style="padding:0.2rem 0.5rem;font-size:0.72rem;text-decoration:none;">&#11015; Save</a>
+            </div>`
+            )
+            .join('')}
+        </div>`
+      : '';
+
     partnerCard.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.75rem;">
         <h3 style="font-size:1rem;">Your Partner</h3>
@@ -234,9 +252,14 @@ async function refreshBadge() {
           <div class="muted" style="font-size:0.8rem">@${escapeHtml(p.username)}</div>
         </div>
       </div>
-      <p class="muted" style="font-size:0.78rem;margin-bottom:0.85rem;">${streakNote}</p>
-      <button id="partner-msg-btn" class="btn btn-primary btn-full">Message Partner</button>
+      <p class="muted" style="font-size:0.78rem;margin-bottom:0.75rem;">${streakNote}</p>
+      ${snapsHtml}
+      <div class="stack" style="gap:0.5rem;">
+        <button id="send-streak-snap-btn" class="btn btn-primary btn-full">&#128293; Send Streak Snap</button>
+        <button id="partner-msg-btn" class="btn btn-ghost btn-full">Message Partner</button>
+      </div>
     `;
+    $('#send-streak-snap-btn').addEventListener('click', triggerStreakSnapUpload);
     $('#partner-msg-btn').addEventListener('click', () => {
       state.activeChatUser = p.id;
       switchView('messages');
@@ -252,6 +275,36 @@ async function refreshBadge() {
       setTimeout(() => $('#discover-search')?.focus(), 50);
     });
   }
+}
+
+function triggerStreakSnapUpload() {
+  const picker = document.createElement('input');
+  picker.type = 'file';
+  picker.accept = 'image/*,video/*';
+  picker.onchange = async (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    try {
+      const fd = new FormData();
+      fd.append('media', file);
+      const res = await fetch('/api/upload', { method: 'POST', body: fd });
+      const uploaded = await res.json();
+      if (!res.ok) throw new Error(uploaded.error || 'Upload failed');
+      await api('/api/streak/snap', {
+        method: 'POST',
+        body: JSON.stringify({
+          authorId: state.currentUser.id,
+          mediaUrl: uploaded.mediaUrl,
+          mediaType: uploaded.mediaType
+        })
+      });
+      showToast('Streak Snap sent! 🔥');
+      refreshBadge();
+    } catch (err) {
+      showToast(err.message);
+    }
+  };
+  picker.click();
 }
 
 // Feed & Spots (Instagram Story-style)

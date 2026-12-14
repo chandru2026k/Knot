@@ -36,6 +36,7 @@ const EMPTY_DB = {
   posts: [],
   messages: [],
   spots: [],
+  streakSnaps: [],
   milestones: [],
   gratitudes: [],
   streaks: {}
@@ -710,14 +711,51 @@ app.get('/api/streak', (req, res) => {
     s.lastDate === today || s.lastDate === yesterday ? s.count : 0;
   const partnerId = conn.users.find((id) => id !== userId);
   const sharedToday = s.lastSharedDay === today ? s.sharedToday : {};
+  const now = Date.now();
+  const snaps = (db.streakSnaps || [])
+    .filter((sn) => sn.connectionId === conn.id && new Date(sn.expiresAt).getTime() > now)
+    .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
+    .map((sn) => ({
+      ...sn,
+      author: db.users.find((u) => u.id === sn.authorId)
+    }));
 
   res.json({
     paired: true,
     count: activeCount,
     todaySharedByMe: !!sharedToday[userId],
     todaySharedByPartner: !!sharedToday[partnerId],
-    lastDate: s.lastDate
+    lastDate: s.lastDate,
+    snaps
   });
+});
+
+app.post('/api/streak/snap', (req, res) => {
+  const { authorId, mediaUrl, mediaType, caption = '' } = req.body;
+  if (!authorId || !mediaUrl) {
+    return res.status(400).json({ error: 'authorId and mediaUrl are required.' });
+  }
+  const db = readDb();
+  const conn = db.connections.find((c) => c.users.includes(authorId));
+  if (!conn) {
+    return res.status(400).json({ error: 'You must be paired with a partner to send a Streak Snap.' });
+  }
+  if (!db.streakSnaps) db.streakSnaps = [];
+  const now = Date.now();
+  const snap = {
+    id: 'sn_' + crypto.randomUUID().slice(0, 8),
+    connectionId: conn.id,
+    authorId,
+    mediaUrl,
+    mediaType: mediaType || 'image',
+    caption: caption.trim(),
+    createdAt: new Date(now).toISOString(),
+    expiresAt: new Date(now + 24 * 60 * 60 * 1000).toISOString()
+  };
+  db.streakSnaps.push(snap);
+  updateStreak(db, authorId);
+  writeDb(db);
+  res.status(201).json(snap);
 });
 
 // Timeline, Gratitude & Journey
