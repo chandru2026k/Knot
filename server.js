@@ -5,10 +5,12 @@ const path = require('path');
 const crypto = require('crypto');
 const multer = require('multer');
 const { OAuth2Client } = require('google-auth-library');
+const { MongoClient } = require('mongodb');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
 const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID || '';
+const MONGODB_URI = process.env.MONGODB_URI || '';
 const googleClient = GOOGLE_CLIENT_ID ? new OAuth2Client(GOOGLE_CLIENT_ID) : null;
 const UPLOADS_DIR = path.join(__dirname, 'public', 'uploads');
 
@@ -35,32 +37,63 @@ app.use(cors());
 app.use(express.json());
 app.use(express.static(path.join(__dirname, 'public')));
 
+const EMPTY_DB = {
+  users: [],
+  connections: [],
+  requests: [],
+  posts: [],
+  messages: [],
+  spots: [],
+  milestones: [],
+  gratitudes: [],
+  streaks: {}
+};
+
+let mongoCollection = null;
+let dbCache = null;
+
 function ensureDb() {
   if (!fs.existsSync(DATA_DIR)) {
     fs.mkdirSync(DATA_DIR, { recursive: true });
   }
   if (!fs.existsSync(DB_FILE)) {
-    const seed = {
-      users: [],
-      connections: [],
-      requests: [],
-      posts: [],
-      messages: [],
-      spots: [],
-      milestones: [],
-      gratitudes: [],
-      streaks: {}
-    };
-    fs.writeFileSync(DB_FILE, JSON.stringify(seed, null, 2));
+    fs.writeFileSync(DB_FILE, JSON.stringify(EMPTY_DB, null, 2));
+  }
+}
+
+async function initDb() {
+  if (MONGODB_URI) {
+    const client = new MongoClient(MONGODB_URI);
+    await client.connect();
+    mongoCollection = client.db('knot').collection('state');
+    const doc = await mongoCollection.findOne({ _id: 'main' });
+    if (doc) {
+      const { _id, ...rest } = doc;
+      dbCache = { ...EMPTY_DB, ...rest };
+    } else {
+      dbCache = JSON.parse(JSON.stringify(EMPTY_DB));
+      await mongoCollection.insertOne({ _id: 'main', ...dbCache });
+    }
+    console.log('Connected to MongoDB Atlas');
+  } else {
+    ensureDb();
   }
 }
 
 function readDb() {
+  if (mongoCollection && dbCache) return dbCache;
   ensureDb();
   return JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
 }
 
 function writeDb(db) {
+  if (mongoCollection) {
+    dbCache = db;
+    mongoCollection
+      .updateOne({ _id: 'main' }, { $set: db }, { upsert: true })
+      .catch((err) => console.error('MongoDB write error:', err));
+    return;
+  }
   fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 2));
 }
 
@@ -739,7 +772,13 @@ app.post('/api/gratitude', (req, res) => {
   res.status(201).json(item);
 });
 
-app.listen(PORT, () => {
-  ensureDb();
-  console.log(`Knot server running at http://localhost:${PORT}`);
-});
+initDb()
+  .then(() => {
+    app.listen(PORT, () => {
+      console.log(`Knot server running at http://localhost:${PORT}`);
+    });
+  })
+  .catch((err) => {
+    console.error('Failed to initialize database:', err);
+    process.exit(1);
+  });
