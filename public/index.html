@@ -143,15 +143,14 @@
       <main class="main-content">
         <!-- Feed View -->
         <section id="view-feed" class="view">
-          <div class="feed-topbar">
-            <h2>Knot</h2>
-            <div style="display:flex;align-items:center;gap:0.65rem;">
-              <button id="open-post-modal-btn" class="btn btn-primary btn-sm">+ Post</button>
-              <div id="feed-user-avatar"></div>
+          <div class="card feed-hero-card">
+            <div id="spots-bar" class="spots-bar" style="margin-bottom:0;padding-bottom:0;"></div>
+            <div class="feed-hero-info">
+              <h2>Home Feed</h2>
+              <p class="muted" style="font-size:0.85rem;">Share a moment with your approved circle.</p>
             </div>
+            <button id="open-post-modal-btn" class="btn btn-primary btn-sm">+ Post</button>
           </div>
-
-          <div id="spots-bar" class="spots-bar"></div>
 
           <div id="feed-list" class="stack"></div>
         </section>
@@ -297,10 +296,18 @@
     </main>
 
       <!-- Right Sidebar Card -->
-      <aside class="right-panel">
+      <aside class="right-panel stack">
         <div id="partner-card" class="card">
-          <h3 style="font-size:1rem;margin-bottom:0.75rem;">Find Your Partner</h3>
+          <h3 style="font-size:1rem;margin-bottom:0.35rem;">Find Your Partner</h3>
+          <p class="muted" style="font-size:0.82rem;margin-bottom:0.85rem;">Connect only with mutual permission to unlock Sanctuary and private Spaces.</p>
           <button id="partner-cta-btn" class="btn btn-primary btn-full">Connect with Partner</button>
+        </div>
+        <div id="consent-guard-card" class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.35rem;">
+            <strong style="font-size:0.9rem;">Consent Guard</strong>
+            <span style="color:var(--success);font-size:0.78rem;font-weight:600;">&#10003; Active</span>
+          </div>
+          <p id="consent-guard-text" class="muted" style="font-size:0.82rem;">0 pending requests. New messages require mutual approval.</p>
         </div>
       </aside>
     </div>

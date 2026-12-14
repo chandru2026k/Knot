@@ -129,7 +129,6 @@ function enterApp(user) {
   $('#auth-screen').classList.add('hidden');
   $('#app-shell').classList.remove('hidden');
   $('#topbar-user-btn').textContent = (user.displayName || user.username).toUpperCase();
-  $('#feed-user-avatar').innerHTML = avatarHtml(user);
   updatePrivacyButton();
   switchView('feed');
   refreshBadge();
@@ -202,6 +201,11 @@ async function refreshBadge() {
   badge.textContent = count;
   badge.classList.toggle('hidden', count === 0);
 
+  const guardText = $('#consent-guard-text');
+  if (guardText) {
+    guardText.textContent = `${count} pending ${count === 1 ? 'request' : 'requests'}. New messages require mutual approval.`;
+  }
+
   const isPaired = data.connected.length > 0;
   $('#status-pill').innerHTML = isPaired ? '&#9679; Paired' : '&#9679; Solo';
 
@@ -239,7 +243,8 @@ async function refreshBadge() {
     });
   } else {
     partnerCard.innerHTML = `
-      <h3 style="font-size:1rem;margin-bottom:0.75rem;">Find Your Partner</h3>
+      <h3 style="font-size:1rem;margin-bottom:0.35rem;">Find Your Partner</h3>
+      <p class="muted" style="font-size:0.82rem;margin-bottom:0.85rem;">Connect only with mutual permission to unlock Sanctuary and private Spaces.</p>
       <button id="partner-cta-btn" class="btn btn-primary btn-full">Connect with Partner</button>
     `;
     $('#partner-cta-btn').addEventListener('click', () => {

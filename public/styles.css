@@ -286,6 +286,21 @@ input:focus, textarea:focus, select:focus {
 }
 .brand-name { font-weight: 700; font-size: 1.15rem; }
 
+.feed-hero-card {
+  display: flex;
+  align-items: center;
+  gap: 1.1rem;
+  margin-bottom: 1.25rem;
+  flex-wrap: wrap;
+}
+.feed-hero-info {
+  flex: 1;
+  min-width: 160px;
+}
+.feed-hero-info h2 {
+  font-size: 1.2rem;
+  margin-bottom: 0.15rem;
+}
 .feed-topbar {
   display: flex;
   align-items: center;
