@@ -619,13 +619,20 @@ app.delete('/api/posts/:id', (req, res) => {
   res.json({ deleted: true });
 });
 
+function canViewPost(db, viewerId, authorId) {
+  if (areConnected(db, viewerId, authorId)) return true;
+  const viewer = db.users.find((u) => u.id === viewerId);
+  const author = db.users.find((u) => u.id === authorId);
+  return !!(viewer && author && !author.isPrivate && !viewer.isPrivate);
+}
+
 app.post('/api/posts/:id/like', (req, res) => {
   const { userId } = req.body;
   const db = readDb();
   const post = db.posts.find((p) => p.id === req.params.id);
   if (!post) return res.status(404).json({ error: 'Post not found.' });
-  if (!areConnected(db, userId, post.authorId)) {
-    return res.status(403).json({ error: 'You must be connected to interact with this post.' });
+  if (!canViewPost(db, userId, post.authorId)) {
+    return res.status(403).json({ error: 'You do not have permission to interact with this post.' });
   }
   if (post.likes.includes(userId)) {
     post.likes = post.likes.filter((id) => id !== userId);
@@ -642,8 +649,8 @@ app.post('/api/posts/:id/comment', (req, res) => {
   const db = readDb();
   const post = db.posts.find((p) => p.id === req.params.id);
   if (!post) return res.status(404).json({ error: 'Post not found.' });
-  if (!areConnected(db, authorId, post.authorId)) {
-    return res.status(403).json({ error: 'You must be connected to comment on this post.' });
+  if (!canViewPost(db, authorId, post.authorId)) {
+    return res.status(403).json({ error: 'You do not have permission to comment on this post.' });
   }
   const comment = {
     id: 'cm_' + crypto.randomUUID().slice(0, 8),
