@@ -1180,6 +1180,23 @@ async function loadJourney() {
     .join('');
 }
 
+$('#lightbox-close').addEventListener('click', () => {
+  $('#lightbox-body').innerHTML = '';
+  $('#media-lightbox').classList.add('hidden');
+});
+
+document.addEventListener('click', (e) => {
+  const tile = e.target.closest('.ig-tile');
+  if (!tile) return;
+  const img = tile.querySelector('img');
+  const vid = tile.querySelector('video');
+  if (!img && !vid) return;
+  $('#lightbox-body').innerHTML = vid
+    ? `<video src="${vid.src}" controls autoplay playsinline></video>`
+    : `<img src="${img.src}" alt="Memory" />`;
+  $('#media-lightbox').classList.remove('hidden');
+});
+
 // Boot
 async function initGoogleAuth() {
   try {
