@@ -57,7 +57,10 @@ function ensureDb() {
 
 async function initDb() {
   if (MONGODB_URI) {
-    const client = new MongoClient(MONGODB_URI);
+    const client = new MongoClient(MONGODB_URI, {
+      serverSelectionTimeoutMS: 10000,
+      connectTimeoutMS: 10000
+    });
     await client.connect();
     mongoCollection = client.db('knot').collection('state');
     mongoMediaCollection = client.db('knot').collection('media');
@@ -78,18 +81,31 @@ async function initDb() {
 function readDb() {
   if (mongoCollection && dbCache) return dbCache;
   ensureDb();
-  return JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
+  try {
+    const parsed = JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
+    return { ...EMPTY_DB, ...parsed };
+  } catch (err) {
+    console.error('Failed to read db.json, resetting to empty structure:', err.message);
+    return JSON.parse(JSON.stringify(EMPTY_DB));
+  }
 }
 
 function writeDb(db) {
   if (mongoCollection) {
     dbCache = db;
+    const { _id, ...payload } = db;
     mongoCollection
-      .updateOne({ _id: 'main' }, { $set: db }, { upsert: true })
+      .updateOne({ _id: 'main' }, { $set: payload }, { upsert: true })
       .catch((err) => console.error('MongoDB write error:', err));
     return;
   }
   fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 2));
+}
+
+function sanitizeUser(u) {
+  if (!u) return null;
+  const { passwordHash, googleId, ...safe } = u;
+  return safe;
 }
 
 function areConnected(db, userA, userB) {
@@ -164,6 +180,18 @@ function verifyPassword(password, stored) {
   const derived = crypto.scryptSync(password, salt, 64);
   return crypto.timingSafeEqual(Buffer.from(key, 'hex'), derived);
 }
+
+// Health & Connectivity Check
+app.get('/api/health', (req, res) => {
+  const db = readDb();
+  res.json({
+    ok: true,
+    storage: mongoCollection ? 'mongodb' : 'local',
+    usersCount: (db.users || []).length,
+    postsCount: (db.posts || []).length,
+    timestamp: new Date().toISOString()
+  });
+});
 
 // Auth
 app.post('/api/auth/register', (req, res) => {
@@ -274,7 +302,7 @@ app.post('/api/auth/google', async (req, res) => {
       writeDb(db);
     }
 
-    res.json(user);
+    res.json(sanitizeUser(user));
   } catch (err) {
     res.status(401).json({ error: 'Invalid Google token.' });
   }
@@ -294,7 +322,7 @@ app.get('/api/users', (req, res) => {
       );
     })
     .map((u) => ({
-      ...u,
+      ...sanitizeUser(u),
       relationship: currentUserId ? getRelationship(db, currentUserId, u.id) : { status: 'none' }
     }));
   res.json(users);
@@ -310,13 +338,15 @@ app.get('/api/connections', (req, res) => {
     .filter((c) => c.users.includes(userId))
     .map((c) => c.users.find((id) => id !== userId));
 
-  const connected = db.users.filter((u) => connectedIds.includes(u.id));
+  const connected = db.users
+    .filter((u) => connectedIds.includes(u.id))
+    .map(sanitizeUser);
 
   const incoming = db.requests
     .filter((r) => r.toId === userId && r.status === 'pending')
     .map((r) => ({
       ...r,
-      fromUser: db.users.find((u) => u.id === r.fromId)
+      fromUser: sanitizeUser(db.users.find((u) => u.id === r.fromId))
     }))
     .filter((r) => r.fromUser);
 
@@ -324,7 +354,7 @@ app.get('/api/connections', (req, res) => {
     .filter((r) => r.fromId === userId && r.status === 'pending')
     .map((r) => ({
       ...r,
-      toUser: db.users.find((u) => u.id === r.toId)
+      toUser: sanitizeUser(db.users.find((u) => u.id === r.toId))
     }))
     .filter((r) => r.toUser);
 
@@ -452,7 +482,7 @@ app.post('/api/users/privacy', (req, res) => {
   if (!user) return res.status(404).json({ error: 'User not found.' });
   user.isPrivate = isPrivate;
   writeDb(db);
-  res.json(user);
+  res.json(sanitizeUser(user));
 });
 
 app.post('/api/users/profile', (req, res) => {
@@ -467,7 +497,7 @@ app.post('/api/users/profile', (req, res) => {
   user.bio = (bio || '').trim();
   if (avatarUrl) user.avatarUrl = avatarUrl;
   writeDb(db);
-  res.json(user);
+  res.json(sanitizeUser(user));
 });
 
 // Posts (Private: self + partner only; Public: visible to all Public users + partner)
@@ -487,52 +517,63 @@ app.get('/api/posts', (req, res) => {
     .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
     .map((p) => ({
       ...p,
-      author: db.users.find((u) => u.id === p.authorId),
-      comments: p.comments.map((cm) => ({
+      author: sanitizeUser(db.users.find((u) => u.id === p.authorId)),
+      comments: (p.comments || []).map((cm) => ({
         ...cm,
-        author: db.users.find((u) => u.id === cm.authorId)
+        author: sanitizeUser(db.users.find((u) => u.id === cm.authorId))
       }))
-    }));
+    }))
+    .filter((p) => p.author);
 
   res.json(visiblePosts);
 });
 
 // Media Upload & Serving (persisted in MongoDB Atlas when MONGODB_URI is set)
-app.post('/api/upload', upload.single('media'), async (req, res) => {
-  if (!req.file) return res.status(400).json({ error: 'No file uploaded.' });
-  const ext = path.extname(req.file.originalname) || '';
-  const filename = `${Date.now()}-${crypto.randomUUID().slice(0, 8)}${ext}`;
-  const isVideo = req.file.mimetype.startsWith('video/');
+app.post('/api/upload', upload.single('media'), async (req, res, next) => {
+  try {
+    if (!req.file) return res.status(400).json({ error: 'No file uploaded.' });
+    const ext = path.extname(req.file.originalname) || '';
+    const filename = `${Date.now()}-${crypto.randomUUID().slice(0, 8)}${ext}`;
+    const isVideo = req.file.mimetype.startsWith('video/');
 
-  if (mongoMediaCollection) {
-    await mongoMediaCollection.insertOne({
-      _id: filename,
-      contentType: req.file.mimetype,
-      data: req.file.buffer.toString('base64'),
-      createdAt: new Date().toISOString()
-    });
-    return res.json({
-      mediaUrl: `/api/media/${filename}`,
+    if (mongoMediaCollection) {
+      await mongoMediaCollection.insertOne({
+        _id: filename,
+        contentType: req.file.mimetype,
+        data: req.file.buffer.toString('base64'),
+        createdAt: new Date().toISOString()
+      });
+      return res.json({
+        mediaUrl: `/api/media/${filename}`,
+        mediaType: isVideo ? 'video' : 'image'
+      });
+    }
+
+    fs.writeFileSync(path.join(UPLOADS_DIR, filename), req.file.buffer);
+    res.json({
+      mediaUrl: `/uploads/${filename}`,
       mediaType: isVideo ? 'video' : 'image'
     });
+  } catch (err) {
+    next(err);
   }
-
-  fs.writeFileSync(path.join(UPLOADS_DIR, filename), req.file.buffer);
-  res.json({
-    mediaUrl: `/uploads/${filename}`,
-    mediaType: isVideo ? 'video' : 'image'
-  });
 });
 
-app.get('/api/media/:filename', async (req, res) => {
-  if (!mongoMediaCollection) {
-    return res.status(404).end();
+app.get('/api/media/:filename', async (req, res, next) => {
+  try {
+    if (!mongoMediaCollection) {
+      const localPath = path.join(UPLOADS_DIR, path.basename(req.params.filename));
+      if (fs.existsSync(localPath)) return res.sendFile(localPath);
+      return res.status(404).json({ error: 'Media not found.' });
+    }
+    const doc = await mongoMediaCollection.findOne({ _id: req.params.filename });
+    if (!doc) return res.status(404).json({ error: 'Media not found.' });
+    res.setHeader('Content-Type', doc.contentType || 'application/octet-stream');
+    res.setHeader('Cache-Control', 'public, max-age=31536000');
+    res.send(Buffer.from(doc.data, 'base64'));
+  } catch (err) {
+    next(err);
   }
-  const doc = await mongoMediaCollection.findOne({ _id: req.params.filename });
-  if (!doc) return res.status(404).end();
-  res.setHeader('Content-Type', doc.contentType || 'application/octet-stream');
-  res.setHeader('Cache-Control', 'public, max-age=31536000');
-  res.send(Buffer.from(doc.data, 'base64'));
 });
 
 // Spots (24h disappearing)
@@ -554,8 +595,9 @@ app.get('/api/spots', (req, res) => {
     .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
     .map((s) => ({
       ...s,
-      author: db.users.find((u) => u.id === s.authorId)
-    }));
+      author: sanitizeUser(db.users.find((u) => u.id === s.authorId))
+    }))
+    .filter((s) => s.author);
 
   res.json(spots);
 });
@@ -628,12 +670,14 @@ function canViewPost(db, viewerId, authorId) {
 
 app.post('/api/posts/:id/like', (req, res) => {
   const { userId } = req.body;
+  if (!userId) return res.status(400).json({ error: 'userId is required.' });
   const db = readDb();
   const post = db.posts.find((p) => p.id === req.params.id);
   if (!post) return res.status(404).json({ error: 'Post not found.' });
   if (!canViewPost(db, userId, post.authorId)) {
     return res.status(403).json({ error: 'You do not have permission to interact with this post.' });
   }
+  if (!post.likes) post.likes = [];
   if (post.likes.includes(userId)) {
     post.likes = post.likes.filter((id) => id !== userId);
   } else {
@@ -645,6 +689,7 @@ app.post('/api/posts/:id/like', (req, res) => {
 
 app.post('/api/posts/:id/comment', (req, res) => {
   const { authorId, text } = req.body;
+  if (!authorId) return res.status(400).json({ error: 'authorId is required.' });
   if (!text || !text.trim()) return res.status(400).json({ error: 'Comment cannot be empty.' });
   const db = readDb();
   const post = db.posts.find((p) => p.id === req.params.id);
@@ -652,6 +697,7 @@ app.post('/api/posts/:id/comment', (req, res) => {
   if (!canViewPost(db, authorId, post.authorId)) {
     return res.status(403).json({ error: 'You do not have permission to comment on this post.' });
   }
+  if (!post.comments) post.comments = [];
   const comment = {
     id: 'cm_' + crypto.randomUUID().slice(0, 8),
     authorId,
@@ -725,7 +771,7 @@ app.get('/api/streak', (req, res) => {
     .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
     .map((sn) => ({
       ...sn,
-      author: db.users.find((u) => u.id === sn.authorId)
+      author: sanitizeUser(db.users.find((u) => u.id === sn.authorId))
     }));
 
   res.json({
@@ -775,12 +821,12 @@ app.get('/api/extras', (req, res) => {
   const milestones = (db.milestones || [])
     .filter((m) => areConnected(db, userId, m.userId))
     .sort((a, b) => new Date(b.date || b.createdAt) - new Date(a.date || a.createdAt))
-    .map((m) => ({ ...m, author: db.users.find((u) => u.id === m.userId) }));
+    .map((m) => ({ ...m, author: sanitizeUser(db.users.find((u) => u.id === m.userId)) }));
 
   const gratitudes = (db.gratitudes || [])
     .filter((g) => areConnected(db, userId, g.userId))
     .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
-    .map((g) => ({ ...g, author: db.users.find((u) => u.id === g.userId) }));
+    .map((g) => ({ ...g, author: sanitizeUser(db.users.find((u) => u.id === g.userId)) }));
 
   const conn = db.connections.find((c) => c.users.includes(userId));
   const daysConnected = conn
@@ -838,6 +884,21 @@ app.post('/api/gratitude', (req, res) => {
   db.gratitudes.push(item);
   writeDb(db);
   res.status(201).json(item);
+});
+
+// Global error handler (returns JSON instead of HTML error pages)
+app.use((err, req, res, next) => {
+  if (err instanceof multer.MulterError) {
+    if (err.code === 'LIMIT_FILE_SIZE') {
+      return res.status(413).json({ error: 'File too large. Maximum allowed size is 15 MB.' });
+    }
+    return res.status(400).json({ error: err.message });
+  }
+  if (err && err.type === 'entity.parse.failed') {
+    return res.status(400).json({ error: 'Invalid JSON request body.' });
+  }
+  console.error('Server error:', err);
+  res.status(500).json({ error: 'Internal server error.' });
 });
 
 initDb()

@@ -3,7 +3,10 @@ const state = {
   currentView: 'feed',
   activeChatUser: null,
   pendingRequestTarget: null,
-  selectedFile: null
+  selectedFile: null,
+  previewUrl: null,
+  isRefreshingBadge: false,
+  lastMessagesSig: ''
 };
 
 const $ = (sel) => document.querySelector(sel);
@@ -11,35 +14,87 @@ const $$ = (sel) => document.querySelectorAll(sel);
 
 function showToast(msg) {
   const el = $('#toast');
+  if (!el) return;
   el.textContent = msg;
   el.classList.remove('hidden');
   clearTimeout(showToast._t);
   showToast._t = setTimeout(() => el.classList.add('hidden'), 2800);
 }
 
+async function parseJsonSafe(res) {
+  const text = await res.text();
+  if (!text) return {};
+  try {
+    return JSON.parse(text);
+  } catch {
+    return { error: res.ok ? 'Invalid server response.' : `Server error (${res.status}). Please try again.` };
+  }
+}
+
 async function api(path, options = {}) {
-  const res = await fetch(path, {
-    headers: { 'Content-Type': 'application/json' },
-    ...options
-  });
-  const data = await res.json();
+  let res;
+  try {
+    res = await fetch(path, {
+      headers: { 'Content-Type': 'application/json' },
+      ...options
+    });
+  } catch {
+    throw new Error('Cannot reach server. Check your internet connection.');
+  }
+  const data = await parseJsonSafe(res);
   if (!res.ok) {
     if (res.status === 404 && data.error === 'User not found.' && state.currentUser) {
-      state.currentUser = null;
-      state.activeChatUser = null;
-      localStorage.removeItem('knot_user');
-      $('#app-shell').classList.add('hidden');
-      $('#auth-screen').classList.remove('hidden');
-      showToast('Session expired — please sign in again.');
+      forceLogout('Session expired — please sign in again.');
     }
-    throw new Error(data.error || 'Request failed');
+    throw new Error(data.error || `Request failed (${res.status})`);
   }
   return data;
 }
 
+async function uploadMediaFile(file) {
+  if (!file) return null;
+  if (file.size > 15 * 1024 * 1024) {
+    throw new Error('File is too large. Maximum size is 15 MB.');
+  }
+  const fd = new FormData();
+  fd.append('media', file);
+  let res;
+  try {
+    res = await fetch('/api/upload', { method: 'POST', body: fd });
+  } catch {
+    throw new Error('Upload failed. Check your internet connection.');
+  }
+  const data = await parseJsonSafe(res);
+  if (!res.ok) throw new Error(data.error || `Upload failed (${res.status})`);
+  return data;
+}
+
+function forceLogout(toastMsg) {
+  state.currentUser = null;
+  state.activeChatUser = null;
+  state.lastMessagesSig = '';
+  localStorage.removeItem('knot_user');
+  if ($('#topbar-search-input')) $('#topbar-search-input').value = '';
+  if ($('#discover-search')) $('#discover-search').value = '';
+  closeAllModals();
+  $('#app-shell').classList.add('hidden');
+  $('#auth-screen').classList.remove('hidden');
+  if (toastMsg) showToast(toastMsg);
+}
+
+function closeAllModals() {
+  if ($('#spot-modal-media')) $('#spot-modal-media').innerHTML = '';
+  if ($('#spot-modal')) $('#spot-modal').classList.add('hidden');
+  if ($('#lightbox-body')) $('#lightbox-body').innerHTML = '';
+  if ($('#media-lightbox')) $('#media-lightbox').classList.add('hidden');
+  if ($('#post-modal')) $('#post-modal').classList.add('hidden');
+  if ($('#request-modal')) $('#request-modal').classList.add('hidden');
+}
+
 function avatarHtml(user) {
+  if (!user) return `<div class="avatar" style="background:#4f46e5">?</div>`;
   if (user.avatarUrl) {
-    return `<img class="avatar" src="${escapeHtml(user.avatarUrl)}" alt="${escapeHtml(user.displayName || user.username)}" style="object-fit:cover" />`;
+    return `<img class="avatar" src="${escapeHtml(user.avatarUrl)}" alt="${escapeHtml(user.displayName || user.username)}" style="object-fit:cover" onerror="this.style.display='none'" />`;
   }
   const initials = (user.displayName || user.username || '?')
     .split(' ')
@@ -47,7 +102,7 @@ function avatarHtml(user) {
     .join('')
     .slice(0, 2)
     .toUpperCase();
-  return `<div class="avatar" style="background:${user.avatarColor || '#4f46e5'}">${initials}</div>`;
+  return `<div class="avatar" style="background:${escapeHtml(user.avatarColor || '#4f46e5')}">${escapeHtml(initials)}</div>`;
 }
 
 function escapeHtml(str = '') {
@@ -116,16 +171,14 @@ $('#register-form').addEventListener('submit', async (e) => {
 });
 
 $('#logout-btn').addEventListener('click', () => {
-  state.currentUser = null;
-  state.activeChatUser = null;
-  localStorage.removeItem('knot_user');
-  $('#app-shell').classList.add('hidden');
-  $('#auth-screen').classList.remove('hidden');
+  forceLogout();
 });
 
 function enterApp(user) {
   state.currentUser = user;
+  state.lastMessagesSig = '';
   localStorage.setItem('knot_user', JSON.stringify(user));
+  $('#auth-error').classList.add('hidden');
   $('#auth-screen').classList.add('hidden');
   $('#app-shell').classList.remove('hidden');
   $('#topbar-user-btn').textContent = (user.displayName || user.username).toUpperCase();
@@ -159,16 +212,25 @@ function updatePrivacyButton() {
 
 $('#privacy-toggle-btn').addEventListener('click', async () => {
   if (!state.currentUser) return;
-  const nextPrivate = !state.currentUser.isPrivate;
-  const updated = await api('/api/users/privacy', {
-    method: 'POST',
-    body: JSON.stringify({ userId: state.currentUser.id, isPrivate: nextPrivate })
-  });
-  state.currentUser = updated;
-  localStorage.setItem('knot_user', JSON.stringify(updated));
-  updatePrivacyButton();
-  showToast(nextPrivate ? 'Account set to Private (partner only)' : 'Account set to Public');
-  if (state.currentView === 'feed') loadFeed();
+  const btn = $('#privacy-toggle-btn');
+  btn.disabled = true;
+  try {
+    const nextPrivate = !state.currentUser.isPrivate;
+    const updated = await api('/api/users/privacy', {
+      method: 'POST',
+      body: JSON.stringify({ userId: state.currentUser.id, isPrivate: nextPrivate })
+    });
+    state.currentUser = updated;
+    localStorage.setItem('knot_user', JSON.stringify(updated));
+    updatePrivacyButton();
+    showToast(nextPrivate ? 'Account set to Private (partner only)' : 'Account set to Public');
+    if (state.currentView === 'feed') loadFeed();
+    if (state.currentView === 'profile') loadProfile();
+  } catch (err) {
+    showToast(err.message);
+  } finally {
+    btn.disabled = false;
+  }
 });
 
 // Navigation
@@ -177,16 +239,18 @@ $$('.nav-item').forEach((btn) => {
 });
 
 function switchView(view) {
+  const target = $(`#view-${view}`);
+  if (!target) return;
   state.currentView = view;
   $$('.nav-item').forEach((b) => b.classList.toggle('active', b.dataset.view === view));
   $$('.view').forEach((v) => v.classList.add('hidden'));
-  $(`#view-${view}`).classList.remove('hidden');
+  target.classList.remove('hidden');
 
   if (view === 'feed') loadFeed();
   if (view === 'connections') loadConnections();
   if (view === 'discover') loadDiscover();
   if (view === 'spaces') loadSpaces();
-  if (view === 'messages') loadMessagesView();
+  if (view === 'messages') loadMessagesView(true);
   if (view === 'profile') loadProfile();
   if (view === 'timeline') loadTimeline();
   if (view === 'gratitude') loadGratitude();
@@ -194,86 +258,93 @@ function switchView(view) {
 }
 
 async function refreshBadge() {
-  if (!state.currentUser) return;
-  const data = await api(`/api/connections?userId=${state.currentUser.id}`);
-  const count = data.incoming.length;
-  const badge = $('#nav-req-badge');
-  badge.textContent = count;
-  badge.classList.toggle('hidden', count === 0);
+  if (!state.currentUser || state.isRefreshingBadge) return;
+  state.isRefreshingBadge = true;
+  try {
+    const data = await api(`/api/connections?userId=${state.currentUser.id}`);
+    const count = data.incoming.length;
+    const badge = $('#nav-req-badge');
+    badge.textContent = count;
+    badge.classList.toggle('hidden', count === 0);
 
-  const guardText = $('#consent-guard-text');
-  if (guardText) {
-    guardText.textContent = `${count} pending ${count === 1 ? 'request' : 'requests'}. New messages require mutual approval.`;
-  }
+    const guardText = $('#consent-guard-text');
+    if (guardText) {
+      guardText.textContent = `${count} pending ${count === 1 ? 'request' : 'requests'}. New messages require mutual approval.`;
+    }
 
-  const isPaired = data.connected.length > 0;
-  $('#status-pill').innerHTML = isPaired ? '&#9679; Paired' : '&#9679; Solo';
+    const isPaired = data.connected.length > 0;
+    $('#status-pill').innerHTML = isPaired ? '&#9679; Paired' : '&#9679; Solo';
 
-  const partnerCard = $('#partner-card');
-  if (isPaired) {
-    const p = data.connected[0];
-    const streak = await api(`/api/streak?userId=${state.currentUser.id}`);
-    const streakNote =
-      streak.todaySharedByMe && streak.todaySharedByPartner
-        ? 'Both shared today! Streak active'
-        : streak.todaySharedByMe
-          ? 'You shared today &middot; Waiting for partner'
-          : 'Share a photo today to keep your streak!';
+    const partnerCard = $('#partner-card');
+    if (isPaired) {
+      const p = data.connected[0];
+      const streak = await api(`/api/streak?userId=${state.currentUser.id}`);
+      const streakNote =
+        streak.todaySharedByMe && streak.todaySharedByPartner
+          ? 'Both shared today! Streak active'
+          : streak.todaySharedByMe
+            ? 'You shared today &middot; Waiting for partner'
+            : 'Share a photo today to keep your streak!';
 
-    const snapsHtml = (streak.snaps || []).length
-      ? `<div class="stack" style="gap:0.5rem;margin-bottom:0.85rem;">
-          ${streak.snaps
-            .slice(0, 2)
-            .map(
-              (sn) => `
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:0.5rem;padding:0.45rem 0.6rem;background:var(--bg-input);border:1px solid var(--border-color);border-radius:8px;">
-              <div style="display:flex;align-items:center;gap:0.5rem;min-width:0;">
-                <span style="font-size:0.85rem;">&#128248;</span>
-                <span style="font-size:0.78rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(sn.author?.displayName || 'Partner')} &middot; ${timeAgo(sn.createdAt)}</span>
-              </div>
-              <a href="${escapeHtml(sn.mediaUrl)}" download="knot-streak-snap" class="btn btn-ghost btn-sm" style="padding:0.2rem 0.5rem;font-size:0.72rem;text-decoration:none;">&#11015; Save</a>
-            </div>`
-            )
-            .join('')}
-        </div>`
-      : '';
+      const snapsHtml = (streak.snaps || []).length
+        ? `<div class="stack" style="gap:0.5rem;margin-bottom:0.85rem;">
+            ${streak.snaps
+              .slice(0, 2)
+              .map(
+                (sn) => `
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:0.5rem;padding:0.45rem 0.6rem;background:var(--bg-input);border:1px solid var(--border-color);border-radius:8px;">
+                <div style="display:flex;align-items:center;gap:0.5rem;min-width:0;">
+                  <span style="font-size:0.85rem;">&#128248;</span>
+                  <span style="font-size:0.78rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(sn.author?.displayName || 'Partner')} &middot; ${timeAgo(sn.createdAt)}</span>
+                </div>
+                <a href="${escapeHtml(sn.mediaUrl)}" download="knot-streak-snap" class="btn btn-ghost btn-sm" style="padding:0.2rem 0.5rem;font-size:0.72rem;text-decoration:none;">&#11015; Save</a>
+              </div>`
+              )
+              .join('')}
+          </div>`
+        : '';
 
-    partnerCard.innerHTML = `
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.75rem;">
-        <h3 style="font-size:1rem;">Your Partner</h3>
-        <span class="tag-pill" style="background:rgba(249,115,22,0.15);color:#fb923c;border-color:rgba(249,115,22,0.3);font-weight:600;">
-          &#128293; ${streak.count}d Streak
-        </span>
-      </div>
-      <div style="display:flex;align-items:center;gap:0.65rem;margin-bottom:0.65rem;">
-        ${avatarHtml(p)}
-        <div>
-          <div style="font-weight:600;font-size:0.92rem">${escapeHtml(p.displayName)}</div>
-          <div class="muted" style="font-size:0.8rem">@${escapeHtml(p.username)}</div>
+      partnerCard.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.75rem;">
+          <h3 style="font-size:1rem;">Your Partner</h3>
+          <span class="tag-pill" style="background:rgba(249,115,22,0.15);color:#fb923c;border-color:rgba(249,115,22,0.3);font-weight:600;">
+            &#128293; ${streak.count}d Streak
+          </span>
         </div>
-      </div>
-      <p class="muted" style="font-size:0.78rem;margin-bottom:0.75rem;">${streakNote}</p>
-      ${snapsHtml}
-      <div class="stack" style="gap:0.5rem;">
-        <button id="send-streak-snap-btn" class="btn btn-primary btn-full">&#128293; Send Streak Snap</button>
-        <button id="partner-msg-btn" class="btn btn-ghost btn-full">Message Partner</button>
-      </div>
-    `;
-    $('#send-streak-snap-btn').addEventListener('click', triggerStreakSnapUpload);
-    $('#partner-msg-btn').addEventListener('click', () => {
-      state.activeChatUser = p.id;
-      switchView('messages');
-    });
-  } else {
-    partnerCard.innerHTML = `
-      <h3 style="font-size:1rem;margin-bottom:0.35rem;">Find Your Partner</h3>
-      <p class="muted" style="font-size:0.82rem;margin-bottom:0.85rem;">Connect only with mutual permission to unlock Sanctuary and private Spaces.</p>
-      <button id="partner-cta-btn" class="btn btn-primary btn-full">Connect with Partner</button>
-    `;
-    $('#partner-cta-btn').addEventListener('click', () => {
-      switchView('discover');
-      setTimeout(() => $('#discover-search')?.focus(), 50);
-    });
+        <div style="display:flex;align-items:center;gap:0.65rem;margin-bottom:0.65rem;">
+          ${avatarHtml(p)}
+          <div>
+            <div style="font-weight:600;font-size:0.92rem">${escapeHtml(p.displayName)}</div>
+            <div class="muted" style="font-size:0.8rem">@${escapeHtml(p.username)}</div>
+          </div>
+        </div>
+        <p class="muted" style="font-size:0.78rem;margin-bottom:0.75rem;">${streakNote}</p>
+        ${snapsHtml}
+        <div class="stack" style="gap:0.5rem;">
+          <button id="send-streak-snap-btn" class="btn btn-primary btn-full">&#128293; Send Streak Snap</button>
+          <button id="partner-msg-btn" class="btn btn-ghost btn-full">Message Partner</button>
+        </div>
+      `;
+      $('#send-streak-snap-btn').addEventListener('click', triggerStreakSnapUpload);
+      $('#partner-msg-btn').addEventListener('click', () => {
+        state.activeChatUser = p.id;
+        switchView('messages');
+      });
+    } else {
+      partnerCard.innerHTML = `
+        <h3 style="font-size:1rem;margin-bottom:0.35rem;">Find Your Partner</h3>
+        <p class="muted" style="font-size:0.82rem;margin-bottom:0.85rem;">Connect only with mutual permission to unlock Sanctuary and private Spaces.</p>
+        <button id="partner-cta-btn" class="btn btn-primary btn-full">Connect with Partner</button>
+      `;
+      $('#partner-cta-btn').addEventListener('click', () => {
+        switchView('discover');
+        setTimeout(() => $('#discover-search')?.focus(), 50);
+      });
+    }
+  } catch (err) {
+    console.warn('refreshBadge error:', err.message);
+  } finally {
+    state.isRefreshingBadge = false;
   }
 }
 
@@ -284,12 +355,9 @@ function triggerStreakSnapUpload() {
   picker.onchange = async (e) => {
     const file = e.target.files[0];
     if (!file) return;
+    showToast('Uploading Streak Snap...');
     try {
-      const fd = new FormData();
-      fd.append('media', file);
-      const res = await fetch('/api/upload', { method: 'POST', body: fd });
-      const uploaded = await res.json();
-      if (!res.ok) throw new Error(uploaded.error || 'Upload failed');
+      const uploaded = await uploadMediaFile(file);
       await api('/api/streak/snap', {
         method: 'POST',
         body: JSON.stringify({
@@ -313,12 +381,20 @@ let activeGroupIdx = 0;
 let activeSpotIdx = 0;
 
 async function loadSpots() {
-  const spots = await api(`/api/spots?userId=${state.currentUser.id}`);
+  if (!state.currentUser) return;
+  let spots;
+  try {
+    spots = await api(`/api/spots?userId=${state.currentUser.id}`);
+  } catch (err) {
+    console.warn('loadSpots error:', err.message);
+    return;
+  }
   const bar = $('#spots-bar');
 
   // Group spots by author
   const map = new Map();
   spots.forEach((s) => {
+    if (!s.author) return;
     if (!map.has(s.authorId)) {
       map.set(s.authorId, { author: s.author, items: [] });
     }
@@ -355,12 +431,9 @@ async function loadSpots() {
     picker.onchange = async (e) => {
       const file = e.target.files[0];
       if (!file) return;
+      showToast('Uploading Spot...');
       try {
-        const fd = new FormData();
-        fd.append('media', file);
-        const res = await fetch('/api/upload', { method: 'POST', body: fd });
-        const uploaded = await res.json();
-        if (!res.ok) throw new Error(uploaded.error || 'Upload failed');
+        const uploaded = await uploadMediaFile(file);
         await api('/api/spots', {
           method: 'POST',
           body: JSON.stringify({
@@ -372,6 +445,7 @@ async function loadSpots() {
         });
         showToast('Added to your 24h Spot!');
         loadSpots();
+        refreshBadge();
       } catch (err) {
         showToast(err.message);
       }
@@ -436,12 +510,7 @@ $('#spot-modal-close').addEventListener('click', () => {
 
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
-    $('#spot-modal-media').innerHTML = '';
-    $('#spot-modal').classList.add('hidden');
-    $('#lightbox-body').innerHTML = '';
-    $('#media-lightbox').classList.add('hidden');
-    $('#post-modal').classList.add('hidden');
-    $('#request-modal').classList.add('hidden');
+    closeAllModals();
     return;
   }
   if ($('#spot-modal').classList.contains('hidden')) return;
@@ -452,8 +521,21 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
+// Close modals when clicking the backdrop
+['post-modal', 'request-modal', 'spot-modal', 'media-lightbox'].forEach((id) => {
+  const modal = $(`#${id}`);
+  if (!modal) return;
+  modal.addEventListener('click', (e) => {
+    if (e.target === modal) closeAllModals();
+  });
+});
+
 $('#media-input').addEventListener('change', (e) => {
   const file = e.target.files[0];
+  if (state.previewUrl) {
+    URL.revokeObjectURL(state.previewUrl);
+    state.previewUrl = null;
+  }
   state.selectedFile = file || null;
   const preview = $('#media-preview');
   if (!file) {
@@ -462,6 +544,7 @@ $('#media-input').addEventListener('change', (e) => {
     return;
   }
   const url = URL.createObjectURL(file);
+  state.previewUrl = url;
   const isVideo = file.type.startsWith('video/');
   preview.innerHTML = isVideo
     ? `<video src="${url}" controls playsinline></video>`
@@ -470,16 +553,14 @@ $('#media-input').addEventListener('change', (e) => {
 });
 
 async function uploadSelectedMedia() {
-  if (!state.selectedFile) return null;
-  const fd = new FormData();
-  fd.append('media', state.selectedFile);
-  const res = await fetch('/api/upload', { method: 'POST', body: fd });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || 'Upload failed');
-  return data;
+  return uploadMediaFile(state.selectedFile);
 }
 
 function clearComposerMedia() {
+  if (state.previewUrl) {
+    URL.revokeObjectURL(state.previewUrl);
+    state.previewUrl = null;
+  }
   state.selectedFile = null;
   $('#media-input').value = '';
   $('#media-preview').classList.add('hidden');
@@ -487,8 +568,15 @@ function clearComposerMedia() {
 }
 
 async function loadFeed() {
+  if (!state.currentUser) return;
   loadSpots();
-  const posts = await api(`/api/posts?userId=${state.currentUser.id}`);
+  let posts;
+  try {
+    posts = await api(`/api/posts?userId=${state.currentUser.id}`);
+  } catch (err) {
+    $('#feed-list').innerHTML = `<div class="card muted">${escapeHtml(err.message)}</div>`;
+    return;
+  }
   const list = $('#feed-list');
   if (!posts.length) {
     list.innerHTML = `
@@ -552,22 +640,34 @@ async function loadFeed() {
 
   $$('.like-btn').forEach((btn) => {
     btn.addEventListener('click', async () => {
-      await api(`/api/posts/${btn.dataset.id}/like`, {
-        method: 'POST',
-        body: JSON.stringify({ userId: state.currentUser.id })
-      });
-      loadFeed();
+      btn.disabled = true;
+      try {
+        await api(`/api/posts/${btn.dataset.id}/like`, {
+          method: 'POST',
+          body: JSON.stringify({ userId: state.currentUser.id })
+        });
+        loadFeed();
+      } catch (err) {
+        showToast(err.message);
+        btn.disabled = false;
+      }
     });
   });
 
   $$('.delete-post-btn').forEach((btn) => {
     btn.addEventListener('click', async () => {
-      await api(`/api/posts/${btn.dataset.id}`, {
-        method: 'DELETE',
-        body: JSON.stringify({ userId: state.currentUser.id })
-      });
-      showToast('Post deleted');
-      loadFeed();
+      btn.disabled = true;
+      try {
+        await api(`/api/posts/${btn.dataset.id}`, {
+          method: 'DELETE',
+          body: JSON.stringify({ userId: state.currentUser.id })
+        });
+        showToast('Post deleted');
+        loadFeed();
+      } catch (err) {
+        showToast(err.message);
+        btn.disabled = false;
+      }
     });
   });
 
@@ -575,11 +675,18 @@ async function loadFeed() {
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
       const input = form.querySelector('input');
-      await api(`/api/posts/${form.dataset.id}/comment`, {
-        method: 'POST',
-        body: JSON.stringify({ authorId: state.currentUser.id, text: input.value })
-      });
-      loadFeed();
+      const submitBtn = form.querySelector('button[type="submit"]');
+      submitBtn.disabled = true;
+      try {
+        await api(`/api/posts/${form.dataset.id}/comment`, {
+          method: 'POST',
+          body: JSON.stringify({ authorId: state.currentUser.id, text: input.value })
+        });
+        loadFeed();
+      } catch (err) {
+        showToast(err.message);
+        submitBtn.disabled = false;
+      }
     });
   });
 }
@@ -624,6 +731,10 @@ $('#share-spot-btn').addEventListener('click', async () => {
     showToast('Please select a photo or video to share as a Spot.');
     return;
   }
+  const btn = $('#share-spot-btn');
+  const origText = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = 'Uploading...';
   try {
     const uploaded = await uploadSelectedMedia();
     await api('/api/spots', {
@@ -643,12 +754,22 @@ $('#share-spot-btn').addEventListener('click', async () => {
     refreshBadge();
   } catch (err) {
     showToast(err.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = origText;
   }
 });
 
 // Connections
 async function loadConnections() {
-  const data = await api(`/api/connections?userId=${state.currentUser.id}`);
+  if (!state.currentUser) return;
+  let data;
+  try {
+    data = await api(`/api/connections?userId=${state.currentUser.id}`);
+  } catch (err) {
+    showToast(err.message);
+    return;
+  }
   refreshBadge();
 
   const incEl = $('#incoming-list');
@@ -718,38 +839,57 @@ async function loadConnections() {
 
   $$('.respond-btn').forEach((btn) => {
     btn.addEventListener('click', async () => {
-      await api('/api/connections/respond', {
-        method: 'POST',
-        body: JSON.stringify({
-          requestId: btn.dataset.id,
-          userId: state.currentUser.id,
-          action: btn.dataset.action
-        })
-      });
-      showToast(btn.dataset.action === 'accept' ? 'Connection approved!' : 'Request declined');
-      loadConnections();
+      btn.disabled = true;
+      try {
+        await api('/api/connections/respond', {
+          method: 'POST',
+          body: JSON.stringify({
+            requestId: btn.dataset.id,
+            userId: state.currentUser.id,
+            action: btn.dataset.action
+          })
+        });
+        showToast(btn.dataset.action === 'accept' ? 'Connection approved!' : 'Request declined');
+        loadConnections();
+      } catch (err) {
+        showToast(err.message);
+        btn.disabled = false;
+      }
     });
   });
 
   $$('.cancel-req-btn').forEach((btn) => {
     btn.addEventListener('click', async () => {
-      await api('/api/connections/cancel', {
-        method: 'POST',
-        body: JSON.stringify({ requestId: btn.dataset.id, userId: state.currentUser.id })
-      });
-      showToast('Request cancelled');
-      loadConnections();
+      btn.disabled = true;
+      try {
+        await api('/api/connections/cancel', {
+          method: 'POST',
+          body: JSON.stringify({ requestId: btn.dataset.id, userId: state.currentUser.id })
+        });
+        showToast('Request cancelled');
+        loadConnections();
+      } catch (err) {
+        showToast(err.message);
+        btn.disabled = false;
+      }
     });
   });
 
   $$('.remove-conn-btn').forEach((btn) => {
     btn.addEventListener('click', async () => {
-      await api('/api/connections/remove', {
-        method: 'POST',
-        body: JSON.stringify({ userId: state.currentUser.id, otherUserId: btn.dataset.id })
-      });
-      showToast('Disconnected');
-      loadConnections();
+      btn.disabled = true;
+      try {
+        await api('/api/connections/remove', {
+          method: 'POST',
+          body: JSON.stringify({ userId: state.currentUser.id, otherUserId: btn.dataset.id })
+        });
+        if (state.activeChatUser === btn.dataset.id) state.activeChatUser = null;
+        showToast('Disconnected');
+        loadConnections();
+      } catch (err) {
+        showToast(err.message);
+        btn.disabled = false;
+      }
     });
   });
 
@@ -763,10 +903,17 @@ async function loadConnections() {
 
 // Discover
 async function loadDiscover() {
+  if (!state.currentUser) return;
   const q = $('#discover-search').value;
-  const users = await api(
-    `/api/users?q=${encodeURIComponent(q)}&currentUserId=${state.currentUser.id}`
-  );
+  let users;
+  try {
+    users = await api(
+      `/api/users?q=${encodeURIComponent(q)}&currentUserId=${state.currentUser.id}`
+    );
+  } catch (err) {
+    $('#discover-list').innerHTML = `<div class="card muted">${escapeHtml(err.message)}</div>`;
+    return;
+  }
   const others = users.filter((u) => u.id !== state.currentUser.id);
 
   const list = $('#discover-list');
@@ -848,11 +995,19 @@ $('#request-form').addEventListener('submit', async (e) => {
 });
 
 // Messages
-async function loadMessagesView() {
-  const data = await api(`/api/connections?userId=${state.currentUser.id}`);
+async function loadMessagesView(forceScroll = false) {
+  if (!state.currentUser) return;
+  let data;
+  try {
+    data = await api(`/api/connections?userId=${state.currentUser.id}`);
+  } catch (err) {
+    console.warn('loadMessagesView error:', err.message);
+    return;
+  }
   const threadsEl = $('#chat-threads');
 
   if (!data.connected.length) {
+    state.lastMessagesSig = '';
     threadsEl.innerHTML = '<div class="muted" style="padding:0.75rem;font-size:0.85rem">No connections yet.</div>';
     $('#chat-header').textContent = 'Connect with someone to start messaging';
     $('#chat-messages').innerHTML = '';
@@ -862,6 +1017,7 @@ async function loadMessagesView() {
 
   if (!state.activeChatUser || !data.connected.some((u) => u.id === state.activeChatUser)) {
     state.activeChatUser = data.connected[0].id;
+    state.lastMessagesSig = '';
   }
 
   threadsEl.innerHTML = data.connected
@@ -880,7 +1036,8 @@ async function loadMessagesView() {
   $$('.thread-item').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.activeChatUser = btn.dataset.id;
-      loadMessagesView();
+      state.lastMessagesSig = '';
+      loadMessagesView(true);
     });
   });
 
@@ -888,10 +1045,22 @@ async function loadMessagesView() {
   $('#chat-header').textContent = `Chat with ${activeUser.displayName}`;
   $('#chat-form').classList.remove('hidden');
 
-  const msgs = await api(
-    `/api/messages?userId=${state.currentUser.id}&otherUserId=${state.activeChatUser}`
-  );
+  let msgs;
+  try {
+    msgs = await api(
+      `/api/messages?userId=${state.currentUser.id}&otherUserId=${state.activeChatUser}`
+    );
+  } catch (err) {
+    console.warn('loadMessages error:', err.message);
+    return;
+  }
+
+  const sig = `${state.activeChatUser}:${msgs.length}:${msgs[msgs.length - 1]?.id || ''}`;
+  if (!forceScroll && sig === state.lastMessagesSig) return;
+
   const msgEl = $('#chat-messages');
+  const nearBottom = msgEl.scrollHeight - msgEl.scrollTop - msgEl.clientHeight < 80;
+  state.lastMessagesSig = sig;
   msgEl.innerHTML = msgs.length
     ? msgs
         .map(
@@ -902,31 +1071,49 @@ async function loadMessagesView() {
         )
         .join('')
     : '<div class="muted">No messages yet. Say hello!</div>';
-  msgEl.scrollTop = msgEl.scrollHeight;
+  if (forceScroll || nearBottom) {
+    msgEl.scrollTop = msgEl.scrollHeight;
+  }
 }
 
 $('#chat-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   const input = $('#chat-input');
-  await api('/api/messages', {
-    method: 'POST',
-    body: JSON.stringify({
-      fromId: state.currentUser.id,
-      toId: state.activeChatUser,
-      text: input.value
-    })
-  });
-  input.value = '';
-  loadMessagesView();
+  const submitBtn = e.target.querySelector('button[type="submit"]');
+  if (!input.value.trim()) return;
+  submitBtn.disabled = true;
+  try {
+    await api('/api/messages', {
+      method: 'POST',
+      body: JSON.stringify({
+        fromId: state.currentUser.id,
+        toId: state.activeChatUser,
+        text: input.value
+      })
+    });
+    input.value = '';
+    loadMessagesView(true);
+  } catch (err) {
+    showToast(err.message);
+  } finally {
+    submitBtn.disabled = false;
+  }
 });
 
 // Profile (Instagram-style)
 async function loadProfile() {
+  if (!state.currentUser) return;
   const user = state.currentUser;
-  const [posts, conns] = await Promise.all([
-    api(`/api/posts?userId=${user.id}`),
-    api(`/api/connections?userId=${user.id}`)
-  ]);
+  let posts, conns;
+  try {
+    [posts, conns] = await Promise.all([
+      api(`/api/posts?userId=${user.id}`),
+      api(`/api/connections?userId=${user.id}`)
+    ]);
+  } catch (err) {
+    $('#profile-header').innerHTML = `<div class="muted">${escapeHtml(err.message)}</div>`;
+    return;
+  }
   const myPosts = posts.filter((p) => p.authorId === user.id);
 
   $('#profile-header').innerHTML = `
@@ -979,11 +1166,7 @@ $('#profile-edit-form').addEventListener('submit', async (e) => {
     let avatarUrl = state.currentUser.avatarUrl || '';
     const avatarFile = $('#edit-avatar-input').files[0];
     if (avatarFile) {
-      const fd = new FormData();
-      fd.append('media', avatarFile);
-      const res = await fetch('/api/upload', { method: 'POST', body: fd });
-      const uploaded = await res.json();
-      if (!res.ok) throw new Error(uploaded.error || 'Upload failed');
+      const uploaded = await uploadMediaFile(avatarFile);
       avatarUrl = uploaded.mediaUrl;
     }
 
@@ -1009,10 +1192,17 @@ $('#profile-edit-form').addEventListener('submit', async (e) => {
 });
 
 async function loadSpaces() {
-  const [posts, conns] = await Promise.all([
-    api(`/api/posts?userId=${state.currentUser.id}`),
-    api(`/api/connections?userId=${state.currentUser.id}`)
-  ]);
+  if (!state.currentUser) return;
+  let posts, conns;
+  try {
+    [posts, conns] = await Promise.all([
+      api(`/api/posts?userId=${state.currentUser.id}`),
+      api(`/api/connections?userId=${state.currentUser.id}`)
+    ]);
+  } catch (err) {
+    $('#spaces-grid').innerHTML = `<div class="card muted" style="grid-column:1/-1;text-align:center;">${escapeHtml(err.message)}</div>`;
+    return;
+  }
   const partnerId = conns.connected[0]?.id;
   const memories = posts.filter(
     (p) => p.mediaUrl && (p.authorId === state.currentUser.id || (partnerId && p.authorId === partnerId))
@@ -1037,11 +1227,18 @@ async function loadSpaces() {
 
 // Timeline, Gratitude & Journey
 async function loadTimeline() {
-  const [extras, posts, conns] = await Promise.all([
-    api(`/api/extras?userId=${state.currentUser.id}`),
-    api(`/api/posts?userId=${state.currentUser.id}`),
-    api(`/api/connections?userId=${state.currentUser.id}`)
-  ]);
+  if (!state.currentUser) return;
+  let extras, posts, conns;
+  try {
+    [extras, posts, conns] = await Promise.all([
+      api(`/api/extras?userId=${state.currentUser.id}`),
+      api(`/api/posts?userId=${state.currentUser.id}`),
+      api(`/api/connections?userId=${state.currentUser.id}`)
+    ]);
+  } catch (err) {
+    $('#timeline-list').innerHTML = `<div class="card muted">${escapeHtml(err.message)}</div>`;
+    return;
+  }
   const partnerId = conns.connected[0]?.id;
   const isMineOrPartner = (id) => id === state.currentUser.id || (partnerId && id === partnerId);
 
@@ -1092,7 +1289,7 @@ async function loadTimeline() {
         return `
         <div class="card">
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.4rem;">
-            <strong>&#10024; ${escapeHtml(g.author.displayName)}</strong>
+            <strong>&#10024; ${escapeHtml(g.author?.displayName || 'User')}</strong>
             <span class="tag-pill">${escapeHtml(item.dateLabel)}</span>
           </div>
           <p>${escapeHtml(g.text)}</p>
@@ -1102,7 +1299,7 @@ async function loadTimeline() {
       return `
       <div class="card">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.5rem;">
-          <strong>&#128247; ${escapeHtml(p.author.displayName)}</strong>
+          <strong>&#128247; ${escapeHtml(p.author?.displayName || 'User')}</strong>
           <span class="tag-pill">${escapeHtml(item.dateLabel)}</span>
         </div>
         ${p.content ? `<p style="margin-bottom:0.6rem;">${escapeHtml(p.content)}</p>` : ''}
@@ -1122,23 +1319,35 @@ async function loadTimeline() {
 
 $('#milestone-form').addEventListener('submit', async (e) => {
   e.preventDefault();
-  await api('/api/milestones', {
-    method: 'POST',
-    body: JSON.stringify({
-      userId: state.currentUser.id,
-      title: $('#milestone-title').value,
-      date: $('#milestone-date').value,
-      note: $('#milestone-note').value
-    })
-  });
-  $('#milestone-title').value = '';
-  $('#milestone-note').value = '';
-  showToast('Milestone added!');
-  loadTimeline();
+  try {
+    await api('/api/milestones', {
+      method: 'POST',
+      body: JSON.stringify({
+        userId: state.currentUser.id,
+        title: $('#milestone-title').value,
+        date: $('#milestone-date').value,
+        note: $('#milestone-note').value
+      })
+    });
+    $('#milestone-title').value = '';
+    $('#milestone-note').value = '';
+    showToast('Milestone added!');
+    loadTimeline();
+  } catch (err) {
+    showToast(err.message);
+  }
 });
 
 async function loadGratitude() {
-  const { gratitudes } = await api(`/api/extras?userId=${state.currentUser.id}`);
+  if (!state.currentUser) return;
+  let data;
+  try {
+    data = await api(`/api/extras?userId=${state.currentUser.id}`);
+  } catch (err) {
+    $('#gratitude-list').innerHTML = `<div class="card muted">${escapeHtml(err.message)}</div>`;
+    return;
+  }
+  const { gratitudes } = data;
   const el = $('#gratitude-list');
   el.innerHTML = gratitudes.length
     ? gratitudes
@@ -1148,7 +1357,7 @@ async function loadGratitude() {
         <div style="display:flex;align-items:center;gap:0.65rem;margin-bottom:0.5rem;">
           ${avatarHtml(g.author)}
           <div>
-            <div style="font-weight:600;font-size:0.9rem">${escapeHtml(g.author.displayName)}</div>
+            <div style="font-weight:600;font-size:0.9rem">${escapeHtml(g.author?.displayName || 'User')}</div>
             <div class="muted" style="font-size:0.75rem">${timeAgo(g.createdAt)}</div>
           </div>
         </div>
@@ -1161,20 +1370,32 @@ async function loadGratitude() {
 
 $('#gratitude-form').addEventListener('submit', async (e) => {
   e.preventDefault();
-  await api('/api/gratitude', {
-    method: 'POST',
-    body: JSON.stringify({
-      userId: state.currentUser.id,
-      text: $('#gratitude-text').value
-    })
-  });
-  $('#gratitude-text').value = '';
-  showToast('Gratitude shared!');
-  loadGratitude();
+  try {
+    await api('/api/gratitude', {
+      method: 'POST',
+      body: JSON.stringify({
+        userId: state.currentUser.id,
+        text: $('#gratitude-text').value
+      })
+    });
+    $('#gratitude-text').value = '';
+    showToast('Gratitude shared!');
+    loadGratitude();
+  } catch (err) {
+    showToast(err.message);
+  }
 });
 
 async function loadJourney() {
-  const { journey } = await api(`/api/extras?userId=${state.currentUser.id}`);
+  if (!state.currentUser) return;
+  let data;
+  try {
+    data = await api(`/api/extras?userId=${state.currentUser.id}`);
+  } catch (err) {
+    $('#journey-stats').innerHTML = `<div class="card muted">${escapeHtml(err.message)}</div>`;
+    return;
+  }
+  const { journey } = data;
   const stats = [
     { label: 'Days Paired', value: journey.daysConnected },
     { label: 'Posts Shared', value: journey.postsCount },
@@ -1205,8 +1426,8 @@ document.addEventListener('click', (e) => {
   const vid = tile.querySelector('video');
   if (!img && !vid) return;
   $('#lightbox-body').innerHTML = vid
-    ? `<video src="${vid.src}" controls autoplay playsinline></video>`
-    : `<img src="${img.src}" alt="Memory" />`;
+    ? `<video src="${escapeHtml(vid.src)}" controls autoplay playsinline></video>`
+    : `<img src="${escapeHtml(img.src)}" alt="Memory" />`;
   $('#media-lightbox').classList.remove('hidden');
 });
 
@@ -1218,8 +1439,10 @@ async function initGoogleAuth() {
       $('#google-setup-hint').classList.remove('hidden');
       return;
     }
+    let retries = 0;
     const renderBtn = () => {
       if (!window.google?.accounts?.id) {
+        if (++retries > 25) return;
         setTimeout(renderBtn, 200);
         return;
       }
@@ -1254,12 +1477,17 @@ async function initGoogleAuth() {
   const savedTheme = localStorage.getItem('knot_theme') || 'dark';
   document.documentElement.setAttribute('data-theme', savedTheme);
   const toggleBtn = $('#theme-toggle-btn');
+  const syncThemeIcon = (theme) => {
+    if (toggleBtn) toggleBtn.innerHTML = theme === 'dark' ? '&#9788;' : '&#9790;';
+  };
+  syncThemeIcon(savedTheme);
   if (toggleBtn) {
     toggleBtn.addEventListener('click', () => {
       const current = document.documentElement.getAttribute('data-theme') || 'dark';
       const next = current === 'dark' ? 'light' : 'dark';
       document.documentElement.setAttribute('data-theme', next);
       localStorage.setItem('knot_theme', next);
+      syncThemeIcon(next);
     });
   }
 
