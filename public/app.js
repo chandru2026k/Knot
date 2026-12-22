@@ -435,11 +435,17 @@ $('#spot-modal-close').addEventListener('click', () => {
 });
 
 document.addEventListener('keydown', (e) => {
-  if ($('#spot-modal').classList.contains('hidden')) return;
   if (e.key === 'Escape') {
     $('#spot-modal-media').innerHTML = '';
     $('#spot-modal').classList.add('hidden');
-  } else if (e.key === 'ArrowLeft') {
+    $('#lightbox-body').innerHTML = '';
+    $('#media-lightbox').classList.add('hidden');
+    $('#post-modal').classList.add('hidden');
+    $('#request-modal').classList.add('hidden');
+    return;
+  }
+  if ($('#spot-modal').classList.contains('hidden')) return;
+  if (e.key === 'ArrowLeft') {
     openSpotGroup(activeGroupIdx, activeSpotIdx - 1);
   } else if (e.key === 'ArrowRight') {
     openSpotGroup(activeGroupIdx, activeSpotIdx + 1);
@@ -584,6 +590,10 @@ $('#post-form').addEventListener('submit', async (e) => {
     showToast('Please select a photo or video to post.');
     return;
   }
+  const submitBtn = e.target.querySelector('button[type="submit"]');
+  const origText = submitBtn.textContent;
+  submitBtn.disabled = true;
+  submitBtn.textContent = 'Uploading...';
   try {
     const uploaded = await uploadSelectedMedia();
     await api('/api/posts', {
@@ -603,6 +613,9 @@ $('#post-form').addEventListener('submit', async (e) => {
     refreshBadge();
   } catch (err) {
     showToast(err.message);
+  } finally {
+    submitBtn.disabled = false;
+    submitBtn.textContent = origText;
   }
 });
 
